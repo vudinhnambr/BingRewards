@@ -86,6 +86,10 @@ class BrowserManager:
             "--start-maximized" if not is_mobile else "",
         ]
         args = [a for a in args if a]
+        if not is_mobile and not headless:
+            args.append("--start-maximized")
+        if headless:
+            args.extend(["--headless=new", "--disable-gpu"])
 
         try:
             self.context = await self.playwright.chromium.launch_persistent_context(
