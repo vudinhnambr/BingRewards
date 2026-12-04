@@ -19,8 +19,9 @@ DESKTOP_VIEWPORT = {"width": 1280, "height": 800}
 class BrowserManager:
     """Manages Playwright browser sessions with persistent cookies/profiles."""
 
-    def __init__(self, config: BotConfig):
+    def __init__(self, config: BotConfig, session_b64: Optional[str] = None):
         self.config = config
+        self.session_b64 = session_b64
         self.playwright: Optional[Playwright] = None
         self.context: Optional[BrowserContext] = None
         self._session_injected: bool = False
@@ -48,8 +49,8 @@ class BrowserManager:
                 except Exception:
                     pass
 
-        # Restore storage state from env or file if running in CI/GitHub Actions
-        session_env = os.environ.get("MICROSOFT_SESSION")
+        # Restore storage state from direct session_b64, env, or file
+        session_env = self.session_b64 or os.environ.get("MICROSOFT_SESSION")
         session_file = Path(__file__).resolve().parent.parent / "session.json"
 
         if not is_login and not self._session_injected:

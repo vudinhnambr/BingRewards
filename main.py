@@ -143,9 +143,9 @@ async def login_session(config: BotConfig, is_mobile: bool = False, force_clean:
     finally:
         await bm.close()
 
-async def run_full_bot(config: BotConfig, account_label: str = "") -> dict:
+async def run_full_bot(config: BotConfig, account_label: str = "", session_b64: str = None) -> dict:
     """Run full automation workflow for a specific account and return result dict."""
-    bm = BrowserManager(config)
+    bm = BrowserManager(config, session_b64=session_b64)
     start_points = "N/A"
     end_points = "N/A"
     streak = "0"
@@ -385,7 +385,8 @@ async def run_multi_accounts(config: BotConfig, target_account: str = None):
     from src.reporter import AccountReporter
     from src.telegram_bot import TelegramNotifier
 
-    # Load local sessions.env if present (without overriding existing OS/CI env vars)
+    # Load local sessions.env into dict (avoids Windows 32,767-char env var limit)
+    file_sessions = {}
     env_file = Path(__file__).resolve().parent / "sessions.env"
     if env_file.exists():
         try:
@@ -397,7 +398,7 @@ async def run_multi_accounts(config: BotConfig, target_account: str = None):
                 k = k.strip()
                 v = v.strip().strip('"').strip("'")
                 if k and v:
-                    os.environ.setdefault(k, v)
+                    file_sessions[k] = v
         except Exception as e:
             log_warn(f"Không thể đọc sessions.env: {e}")
 
@@ -416,13 +417,18 @@ async def run_multi_accounts(config: BotConfig, target_account: str = None):
             return False
 
     # Check default session
-    sec_1 = os.environ.get("MICROSOFT_SESSION") or os.environ.get("MICROSOFT_SESSION_1")
+    sec_1 = (
+        os.environ.get("MICROSOFT_SESSION")
+        or os.environ.get("MICROSOFT_SESSION_1")
+        or file_sessions.get("MICROSOFT_SESSION")
+        or file_sessions.get("MICROSOFT_SESSION_1")
+    )
     if _is_valid_session(sec_1):
         accounts.append(("Account 1", sec_1.strip()))
         
     # Check numbered sessions (MICROSOFT_SESSION_2, 3, 4, 5...)
     for i in range(2, 11):
-        val = os.environ.get(f"MICROSOFT_SESSION_{i}")
+        val = os.environ.get(f"MICROSOFT_SESSION_{i}") or file_sessions.get(f"MICROSOFT_SESSION_{i}")
         if _is_valid_session(val):
             accounts.append((f"Account {i}", val.strip()))
 
@@ -471,12 +477,11 @@ async def run_multi_accounts(config: BotConfig, target_account: str = None):
             except Exception:
                 pass
 
-        # Set session for this specific account
-        os.environ["MICROSOFT_SESSION"] = session_b64
+        # Pass session directly to run_full_bot (avoids Windows 32,767-char env var limit)
         res = None
         try:
             # Gioi han toi da 90 phut cho moi tai khoan de tranh bi treo vo tan
-            res = await asyncio.wait_for(run_full_bot(config, account_label=display_name), timeout=5400)
+            res = await asyncio.wait_for(run_full_bot(config, account_label=display_name, session_b64=session_b64), timeout=5400)
         except asyncio.TimeoutError:
             log_error(f"Quá thời gian tối đa (90 phút) khi chạy {display_name}!")
             res = {"account": display_name, "start_points": "N/A", "end_points": "N/A", "gained": 0, "streak": "0", "status": "Quá thời gian (Timeout)"}
