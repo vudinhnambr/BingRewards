@@ -1,9 +1,7 @@
 name: Bing Rewards Daily Automation
 
 on:
-  schedule:
-    # 11:30 AM Giờ Việt Nam (04:30 UTC) - Chạy tự động hàng ngày cho Account 1 & 2
-    - cron: '30 4 * * *'
+  # Đã tắt schedule nội bộ của GitHub (tránh trễ lịch / chạy trùng), chuyển sang gọi qua cron-job.org (workflow_dispatch)
   workflow_dispatch:
     inputs:
       target_account:
@@ -16,6 +14,11 @@ on:
           - 'Account 1'
           - 'Account 2'
           - 'Account 4'
+      skip_random_delay:
+        description: '⚡ Chạy ngay lập tức (bỏ qua chờ ngẫu nhiên 2-20 phút đầu giờ)'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.run_id }}
@@ -75,9 +78,20 @@ jobs:
           }
 
           TARGET="${{ github.event.inputs.target_account || 'All' }}"
+          SKIP_DELAY="${{ github.event.inputs.skip_random_delay || 'false' }}"
+
+          if [ "$TARGET" != "Account 4" ] && [ "$SKIP_DELAY" != "true" ]; then
+            START_DELAY=$(shuf -i 120-1200 -n 1)
+            echo "[ANTI-BOT] Doi ngau nhien ${START_DELAY} giay (~$((START_DELAY / 60)) phut $((START_DELAY % 60)) giay) truoc khi mo trinh duyet de tranh gio co dinh..."
+            sleep "$START_DELAY"
+          fi
+
           if [ "$TARGET" = "All" ]; then
             python main.py --all --headless --account "Account 1"
             sync_dashboard || true
+            BETWEEN_DELAY=$(shuf -i 120-240 -n 1)
+            echo "[ANTI-BOT] Nghi ${BETWEEN_DELAY} giay (~$((BETWEEN_DELAY / 60)) phut $((BETWEEN_DELAY % 60)) giay) truoc khi chuyen sang Account 2 tren cung IP..."
+            sleep "$BETWEEN_DELAY"
             python main.py --all --headless --account "Account 2"
             sync_dashboard || true
             # Tạm dừng Account 4 (vudinhnambr2) trong thời gian chờ đổi điểm Roblox
