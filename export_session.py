@@ -53,6 +53,8 @@ async def export():
         page = await context.new_page()
         await page.goto("https://rewards.bing.com/dashboard", wait_until="domcontentloaded", timeout=30000)
         await asyncio.sleep(2)
+        await page.goto("https://www.bing.com/fd/auth/signin?action=interactive&provider=windows_live_id&return_url=https%3A%2F%2Fwww.bing.com%2F", wait_until="domcontentloaded", timeout=20000)
+        await asyncio.sleep(4)
         
         # Save raw state
         raw_state = await context.storage_state()

@@ -11,10 +11,11 @@ from rich.progress import Progress, BarColumn, TextColumn, TimeRemainingColumn
 class BingSearcher:
     """Performs natural searches on Bing to accumulate points with anti-detection and cooldown handling."""
 
-    def __init__(self, page: Page, config: BotConfig, is_mobile: bool = False):
+    def __init__(self, page: Page, config: BotConfig, is_mobile: bool = False, expected_points: int = 0):
         self.page = page
         self.config = config
         self.is_mobile = is_mobile
+        self.expected_points = max(0, int(expected_points or 0))
 
     async def safe_goto(self, url: str, timeout: int = 30000, retries: int = 2) -> bool:
         """Safely navigate to URL with retry against net::ERR_ABORTED and timeouts."""
@@ -58,6 +59,161 @@ class BingSearcher:
         except Exception:
             pass
 
+    async def _check_bing_auth_state(self) -> dict:
+        """Inspect Bing header/flyout DOM to verify true authenticated state vs guest counter."""
+        state = {"signed_in": False, "has_signin_btn": False, "user_name": "", "rc_points": 0}
+        try:
+            dom_state = await self.page.evaluate(r"""
+                () => {
+                    const isVisible = (el) => Boolean(
+                        el && el.offsetWidth > 0 && el.offsetHeight > 0 &&
+                        window.getComputedStyle(el).display !== 'none' &&
+                        window.getComputedStyle(el).visibility !== 'hidden'
+                    );
+
+                    // 1. Check visible Sign-in button FIRST
+                    let hasSignInBtn = false;
+                    const signInEls = document.querySelectorAll('#id_s, #id_a, #hb_s, a#id_l, a[href*="fd/auth/signin"]');
+                    for (const el of signInEls) {
+                        if (!isVisible(el)) continue;
+                        const txt = ((el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+                        if (txt.includes('sign in') || txt.includes('đăng nhập') || txt.includes('login')) {
+                            hasSignInBtn = true;
+                            break;
+                        }
+                    }
+
+                    // 2. Check authenticated profile name
+                    let userName = '';
+                    const userEls = document.querySelectorAll('#id_n, .id_n, #hb_n, [data-bm] #id_n');
+                    for (const el of userEls) {
+                        const txt = (el.innerText || el.textContent || '').trim();
+                        const lower = txt.toLowerCase();
+                        if (txt.length > 0 && !lower.includes('sign in') && !lower.includes('đăng nhập') && !lower.includes('login')) {
+                            userName = txt;
+                            break;
+                        }
+                    }
+
+                    // 3. Check Header Rewards counter
+                    let rcPoints = 0;
+                    const rcEls = document.querySelectorAll('#id_rc, #b_id_rc, #hb_rc, .id_rc, #id_rh');
+                    for (const el of rcEls) {
+                        const txt = (el.innerText || el.textContent || '').trim();
+                        const m = txt.match(/\b\d[\d,.]*\b/);
+                        if (m) {
+                            const val = parseInt(m[0].replace(/[,.]/g, ''), 10);
+                            if (!Number.isNaN(val) && val > 0) {
+                                rcPoints = val;
+                                break;
+                            }
+                        }
+                    }
+
+                    return { has_signin_btn: hasSignInBtn, user_name: userName, rc_points: rcPoints };
+                }
+            """)
+            if isinstance(dom_state, dict):
+                state["has_signin_btn"] = bool(dom_state.get("has_signin_btn", False))
+                state["user_name"] = str(dom_state.get("user_name") or "")
+                state["rc_points"] = int(dom_state.get("rc_points") or 0)
+
+            # On mobile, inspect hamburger flyout if still uncertain
+            if self.is_mobile and not state["has_signin_btn"] and not state["user_name"]:
+                try:
+                    hamb = await self.page.query_selector("#mHamburger")
+                    if hamb and await hamb.is_visible():
+                        await hamb.click()
+                        await asyncio.sleep(0.8)
+                        flyout_state = await self.page.evaluate(r"""
+                            () => {
+                                const isVisible = (el) => Boolean(
+                                    el && el.offsetWidth > 0 && el.offsetHeight > 0 &&
+                                    window.getComputedStyle(el).display !== 'none' &&
+                                    window.getComputedStyle(el).visibility !== 'hidden'
+                                );
+                                let hasSignInBtn = false;
+                                const signInEls = document.querySelectorAll('#hb_s, a[href*="fd/auth/signin"]');
+                                for (const el of signInEls) {
+                                    if (!isVisible(el)) continue;
+                                    const txt = ((el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+                                    if (txt.includes('sign in') || txt.includes('đăng nhập') || txt.includes('login')) {
+                                        hasSignInBtn = true;
+                                        break;
+                                    }
+                                }
+                                let userName = '';
+                                const userEl = document.querySelector('#hb_n');
+                                if (userEl) {
+                                    const txt = (userEl.innerText || userEl.textContent || '').trim();
+                                    const lower = txt.toLowerCase();
+                                    if (txt.length > 0 && !lower.includes('sign in') && !lower.includes('đăng nhập') && !lower.includes('login')) {
+                                        userName = txt;
+                                    }
+                                }
+                                let rcPoints = 0;
+                                const rcEl = document.querySelector('#hb_rc');
+                                if (rcEl) {
+                                    const txt = (rcEl.innerText || rcEl.textContent || '').trim();
+                                    const m = txt.match(/\b\d[\d,.]*\b/);
+                                    if (m) {
+                                        const val = parseInt(m[0].replace(/[,.]/g, ''), 10);
+                                        if (!Number.isNaN(val) && val > 0) rcPoints = val;
+                                    }
+                                }
+                                return { has_signin_btn: hasSignInBtn, user_name: userName, rc_points: rcPoints };
+                            }
+                        """)
+                        await self.page.keyboard.press("Escape")
+                        await asyncio.sleep(0.4)
+                        if isinstance(flyout_state, dict):
+                            state["has_signin_btn"] = bool(flyout_state.get("has_signin_btn", False))
+                            if flyout_state.get("user_name"):
+                                state["user_name"] = str(flyout_state.get("user_name"))
+                            if flyout_state.get("rc_points"):
+                                state["rc_points"] = int(flyout_state.get("rc_points"))
+                except Exception:
+                    pass
+
+            if state["has_signin_btn"]:
+                state["signed_in"] = False
+            elif self.expected_points >= 500 and state["rc_points"] > 0 and state["rc_points"] < self.expected_points - 300:
+                state["signed_in"] = False
+            elif state["user_name"]:
+                state["signed_in"] = True
+            elif self.expected_points >= 100 and state["rc_points"] >= self.expected_points - 200:
+                state["signed_in"] = True
+            else:
+                state["signed_in"] = False
+        except Exception:
+            pass
+        return state
+
+    async def _wait_for_bing_oauth(self, max_steps: int = 10):
+        """Wait for login.live.com / login.microsoftonline.com SSO handshake back to bing.com."""
+        for _ in range(max_steps):
+            await asyncio.sleep(1.5)
+            curr_url = (self.page.url or "").lower()
+            if "login.live.com" in curr_url or "login.microsoftonline.com" in curr_url:
+                for sel in [
+                    "#idSIButton9",
+                    "button[data-testid='primaryButton']",
+                    "input[type='submit']#idSIButton9",
+                    "button#acceptButton",
+                    "div[data-test-id*='@']",
+                ]:
+                    try:
+                        btn = await self.page.query_selector(sel)
+                        if btn and await btn.is_visible():
+                            await btn.click(timeout=2000)
+                            await asyncio.sleep(1.0)
+                            break
+                    except Exception:
+                        pass
+            elif "bing.com" in curr_url and "fd/auth/signin" not in curr_url:
+                await asyncio.sleep(2.0)
+                break
+
     async def ensure_bing_login(self):
         """Ensure session is signed in on Bing Search."""
         try:
@@ -65,69 +221,48 @@ class BingSearcher:
             await asyncio.sleep(2)
             await self.dismiss_popups()
 
-            # Robust check for sign-in state on Bing (both Desktop & Mobile)
-            is_signed_in = await self.page.evaluate(r"""
-                () => {
-                    // 1. Check for logged-in profile name or identity container with non-empty text
-                    const userEl = document.querySelector('#id_n, .id_n, #hb_n, [data-bm] #id_n');
-                    if (userEl && (userEl.innerText || userEl.textContent || '').trim().length > 0) {
-                        return true;
-                    }
-                    // 2. Check for rewards points element with valid numbers
-                    const pointsEl = document.querySelector('#id_rc, #b_id_rc, .id_rc, #id_rh, #hb_rc');
-                    if (pointsEl) {
-                        const txt = (pointsEl.innerText || pointsEl.textContent || '').trim();
-                        if (/\d+/.test(txt)) return true;
-                    }
-                    // 3. Explicit sign in buttons indicate definitely not signed in
-                    const signInBtn = document.querySelector('#id_s, #hb_s, a[href*="fd/auth/signin"]');
-                    if (signInBtn) {
-                        const txt = (signInBtn.innerText || signInBtn.textContent || '').toLowerCase();
-                        if (txt.includes('sign in') || txt.includes('đăng nhập') || txt.includes('login')) {
-                            return false;
-                        }
-                    }
-                    return false;
-                }
-            """)
-
-            # On mobile, double check flyout menu if sign-in status is still uncertain
-            if not is_signed_in and self.is_mobile:
-                try:
-                    hamb = await self.page.query_selector("#mHamburger")
-                    if hamb and await hamb.is_visible():
-                        await hamb.click()
-                        await asyncio.sleep(0.8)
-                        flyout_signed_in = await self.page.evaluate(r"""
-                            () => {
-                                const signIn = document.querySelector('#hb_s, a[href*="fd/auth/signin"]');
-                                if (signIn) {
-                                    const t = (signIn.innerText || '').toLowerCase();
-                                    if (t.includes('sign in') || t.includes('đăng nhập') || t.includes('login')) return false;
-                                }
-                                const user = document.querySelector('#hb_n, #id_n, #hb_rc, #id_rc');
-                                if (user && (user.innerText || '').trim().length > 0) return true;
-                                return false;
-                            }
-                        """)
-                        await self.page.keyboard.press("Escape")
-                        await asyncio.sleep(0.5)
-                        is_signed_in = flyout_signed_in
-                except Exception:
-                    pass
-
-            if not is_signed_in:
-                log_info(f"Đang đồng bộ đăng nhập tài khoản Microsoft trên Bing Search ({'Mobile' if self.is_mobile else 'Desktop'})...")
+            state = await self._check_bing_auth_state()
+            if not state["signed_in"]:
+                mode_str = "Mobile" if self.is_mobile else "Desktop"
+                log_info(f"Đang đồng bộ đăng nhập tài khoản Microsoft trên Bing Search ({mode_str})...")
                 await self.safe_goto(
                     "https://www.bing.com/fd/auth/signin?action=interactive&provider=windows_live_id&return_url=https%3A%2F%2Fwww.bing.com%2F",
                     timeout=30000
                 )
-                await asyncio.sleep(3)
-                try:
-                    await self.page.wait_for_load_state("domcontentloaded", timeout=15000)
-                except Exception:
-                    pass
+                await self._wait_for_bing_oauth()
                 await self.dismiss_popups()
+                state = await self._check_bing_auth_state()
+
+                if not state["signed_in"]:
+                    try:
+                        clicked = False
+                        if self.is_mobile:
+                            hamb = await self.page.query_selector("#mHamburger")
+                            if hamb and await hamb.is_visible():
+                                await hamb.click()
+                                await asyncio.sleep(0.8)
+                                sign_btn = await self.page.query_selector("#hb_s, a[href*='fd/auth/signin']")
+                                if sign_btn and await sign_btn.is_visible():
+                                    await sign_btn.click(timeout=3000)
+                                    clicked = True
+                        else:
+                            for sel in ["a#id_l", "#id_s", "a[href*='fd/auth/signin']"]:
+                                sign_btn = await self.page.query_selector(sel)
+                                if sign_btn and await sign_btn.is_visible():
+                                    await sign_btn.click(timeout=3000)
+                                    clicked = True
+                                    break
+                        if clicked:
+                            await self._wait_for_bing_oauth()
+                            await self.dismiss_popups()
+                            state = await self._check_bing_auth_state()
+                    except Exception:
+                        pass
+
+                if state["signed_in"]:
+                    log_success(f"Đã đồng bộ đăng nhập Bing Search ({mode_str}): {state['user_name'] or state['rc_points']}!")
+                else:
+                    log_warn(f"Không thể xác nhận trạng thái đăng nhập Bing Search ({mode_str}) sau đồng bộ SSO (rc={state['rc_points']}, signin_btn={state['has_signin_btn']}).")
         except Exception as e:
             log_warn(f"Lỗi khi đồng bộ đăng nhập Bing: {e}")
 
@@ -150,12 +285,18 @@ class BingSearcher:
                         if m:
                             val = int(m.group(0).replace(",", "").replace(".", ""))
                             if val > 0:
+                                if self.expected_points >= 500 and val < self.expected_points - 300:
+                                    continue
+                                if val >= self.expected_points:
+                                    self.expected_points = val
                                 return m.group(0)
 
-            # Strategy 2: Check labeled elements with explicit 'points' or 'điểm' keyword
+            # Strategy 2: Check labeled elements scoped strictly to header/flyout
             labeled_selectors = [
-                "[aria-label*='points' i]", "[aria-label*='điểm' i]",
-                "[id*='reward'] [class*='point']", "[data-bm] [id*='rc']"
+                "#id_h [aria-label*='points' i]", "#b_header [aria-label*='points' i]",
+                "#id_h [aria-label*='điểm' i]", "#b_header [aria-label*='điểm' i]",
+                "#flyout [aria-label*='points' i]", "[id*='reward'] [class*='point']",
+                "[data-bm] [id*='rc']"
             ]
             for selector in labeled_selectors:
                 el = await self.page.query_selector(selector)
@@ -165,37 +306,11 @@ class BingSearcher:
                     if m:
                         val = int(m.group(1).replace(",", "").replace(".", ""))
                         if val >= 50:  # Exclude single/double digit badge counters like '14' or '22'
+                            if self.expected_points >= 500 and val < self.expected_points - 300:
+                                continue
+                            if val >= self.expected_points:
+                                self.expected_points = val
                             return m.group(1)
-
-            # Strategy 3: JavaScript scan for points-related elements in header
-            points_text = await self.page.evaluate(r"""
-                () => {
-                    const headerEls = document.querySelectorAll('#b_header, #id_h, header, [class*="header"], [id*="reward"], #flyout, #mHamburger, .b_idPartner');
-                    for (const header of headerEls) {
-                        const all = header.querySelectorAll('*');
-                        for (const el of all) {
-                            const text = (el.innerText || el.textContent || '').trim();
-                            if (/^\d[\d,.]*$/.test(text) && text.length <= 8) {
-                                const num = parseInt(text.replace(/[,.\s]/g, ''));
-                                if (num >= 50 && num < 10000000) {
-                                    return text;
-                                }
-                            }
-                        }
-                    }
-                    const allEls = document.querySelectorAll('[id*="rc"], [id*="point"], [class*="point"]');
-                    for (const el of allEls) {
-                        const text = (el.innerText || el.textContent || '').trim();
-                        if (/^\d[\d,.]*$/.test(text) && text.length <= 8) {
-                            const num = parseInt(text.replace(/[,.\s]/g, ''));
-                            if (num >= 50 && num < 10000000) return text;
-                        }
-                    }
-                    return null;
-                }
-            """)
-            if points_text:
-                return points_text.strip()
         except Exception:
             pass
         return "N/A"
@@ -271,12 +386,13 @@ class BingSearcher:
                             await search_input.type(query, delay=random.randint(50, 120))
                             await asyncio.sleep(random.uniform(0.5, 1.2))
 
-                            # Human Enter press
-                            await search_input.press("Enter")
+                            # Human Enter press (wait for actual navigation to search results)
                             try:
-                                await self.page.wait_for_load_state("domcontentloaded", timeout=15000)
+                                async with self.page.expect_navigation(wait_until="domcontentloaded", timeout=15000):
+                                    await search_input.press("Enter")
                             except Exception:
                                 pass
+                            await asyncio.sleep(1.2)
                             
                             # Verify if the navigation actually occurred for this query
                             curr_url = urllib.parse.unquote_plus(self.page.url).lower()
@@ -301,7 +417,7 @@ class BingSearcher:
                         if last_points is not None:
                             if points == last_points:
                                 stagnant_count += 1
-                                if stagnant_count >= 5:
+                                if stagnant_count >= 8:
                                     log_warn(f"[COOLDOWN] ⚠️ Điểm không tăng sau {stagnant_count} lượt tìm kiếm liên tiếp (đã đạt giới hạn ngày hoặc đang trong Cooldown 15 phút của Microsoft).")
                                     log_warn(f"🛑 Tự động dừng sớm chuỗi tìm kiếm {mode_str} tại lượt {i}/{len(words)} để tránh spam và bảo vệ tài khoản khỏi bị phạt.")
                                     progress.update(task_id, completed=len(words))

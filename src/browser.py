@@ -23,6 +23,7 @@ class BrowserManager:
         self.config = config
         self.playwright: Optional[Playwright] = None
         self.context: Optional[BrowserContext] = None
+        self._session_injected: bool = False
 
     async def get_context(self, is_mobile: bool = False, force_headed: bool = False, is_login: bool = False) -> BrowserContext:
         """Launch or return persistent browser context (unified profile)."""
@@ -51,7 +52,7 @@ class BrowserManager:
         session_env = os.environ.get("MICROSOFT_SESSION")
         session_file = Path(__file__).resolve().parent.parent / "session.json"
 
-        if not is_login:
+        if not is_login and not self._session_injected:
             if session_env:
                 import base64
                 try:
@@ -122,7 +123,7 @@ class BrowserManager:
             )
 
         # Inject session cookies if available and not login mode
-        if not is_login and session_file.exists():
+        if not is_login and not self._session_injected and session_file.exists():
             try:
                 import json
                 with open(session_file, "r", encoding="utf-8") as f:
@@ -132,6 +133,8 @@ class BrowserManager:
                     await self.context.add_cookies(cookies)
             except Exception as e:
                 log_warn(f"Lỗi khi nạp cookies vào trình duyệt: {e}")
+            finally:
+                self._session_injected = True
 
         # Inject stealth scripts
         await self.context.add_init_script("""

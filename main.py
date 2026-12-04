@@ -81,8 +81,8 @@ async def login_session(config: BotConfig, is_mobile: bool = False, force_clean:
                 if not page.is_closed():
                     await page.goto("https://rewards.bing.com/", wait_until="domcontentloaded", timeout=15000)
                     await asyncio.sleep(2)
-                    await page.goto("https://www.bing.com/", wait_until="domcontentloaded", timeout=15000)
-                    await asyncio.sleep(2)
+                    await page.goto("https://www.bing.com/fd/auth/signin?action=interactive&provider=windows_live_id&return_url=https%3A%2F%2Fwww.bing.com%2F", wait_until="domcontentloaded", timeout=20000)
+                    await asyncio.sleep(4)
             except Exception:
                 pass
 
@@ -171,7 +171,7 @@ async def run_full_bot(config: BotConfig, account_label: str = "") -> dict:
 
         # 2. Desktop Search
         if config.run_desktop_search and config.desktop_searches > 0:
-            searcher_desk = BingSearcher(page_desk, config, is_mobile=False)
+            searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=parse_pts(start_points))
             await searcher_desk.run_searches(config.desktop_searches)
 
         await bm.close_context()
@@ -205,7 +205,7 @@ async def run_full_bot(config: BotConfig, account_label: str = "") -> dict:
             if config.run_mobile_search and config.mobile_searches > 0:
                 log_info("Nghỉ giãn cách 60s trước Mobile Search để tránh Cooldown tìm kiếm của Microsoft...")
                 await asyncio.sleep(60)
-                searcher_mob = BingSearcher(page_mob, config, is_mobile=True)
+                searcher_mob = BingSearcher(page_mob, config, is_mobile=True, expected_points=parse_pts(start_points))
                 await searcher_mob.run_searches(config.mobile_searches)
 
             await bm.close_context()
