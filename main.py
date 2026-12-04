@@ -120,6 +120,23 @@ async def login_session(config: BotConfig, is_mobile: bool = False, force_clean:
                 title="ĐĂNG NHẬP & XUẤT SESSION THÀNH CÔNG",
                 border_style="green"
             ))
+
+            # Optional: save directly into local sessions.env for multi-account local runs
+            slot = await asyncio.to_thread(
+                input,
+                "\n💾 Lưu vào sessions.env để chạy nhiều acc trên máy local? Nhập số (1=Acc1, 2=Acc2, 4=Acc4/vudinhnambr2, Enter=bỏ qua): "
+            )
+            slot = slot.strip()
+            if slot.isdigit() and 1 <= int(slot) <= 10:
+                env_file = Path(__file__).resolve().parent / "sessions.env"
+                key_name = f"MICROSOFT_SESSION_{int(slot)}"
+                existing_lines = []
+                if env_file.exists():
+                    existing_lines = env_file.read_text(encoding="utf-8").splitlines()
+                new_lines = [ln for ln in existing_lines if not ln.strip().startswith(f"{key_name}=")]
+                new_lines.append(f"{key_name}={b64_session}")
+                env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+                log_success(f"Đã lưu {key_name} vào sessions.env (chạy local nhiều tài khoản tự động)!")
         except Exception as e:
             log_error(f"Lỗi khi trích xuất session: {e}")
 
@@ -367,7 +384,23 @@ async def run_multi_accounts(config: BotConfig, target_account: str = None):
     from pathlib import Path
     from src.reporter import AccountReporter
     from src.telegram_bot import TelegramNotifier
-    
+
+    # Load local sessions.env if present (without overriding existing OS/CI env vars)
+    env_file = Path(__file__).resolve().parent / "sessions.env"
+    if env_file.exists():
+        try:
+            for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and v:
+                    os.environ.setdefault(k, v)
+        except Exception as e:
+            log_warn(f"Không thể đọc sessions.env: {e}")
+
     # Collect all available account sessions
     accounts = []
     
