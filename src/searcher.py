@@ -95,14 +95,26 @@ class BingSearcher:
                         }
                     }
 
-                    // 3. Check Header Rewards counter
+                    // 3. Check Header Rewards counter (including new #id_h layout like "NAM\n14876")
                     let rcPoints = 0;
-                    const rcEls = document.querySelectorAll('#id_rc, #b_id_rc, #hb_rc, .id_rc, #id_rh');
+                    const rcEls = document.querySelectorAll('#id_rc, #b_id_rc, #hb_rc, .id_rc, #id_rh, #id_h');
                     for (const el of rcEls) {
                         const txt = (el.innerText || el.textContent || '').trim();
-                        const m = txt.match(/\b\d[\d,.]*\b/);
-                        if (m) {
-                            const val = parseInt(m[0].replace(/[,.]/g, ''), 10);
+                        const lines = txt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                        for (const line of lines) {
+                            const m = line.match(/^\d[\d,.]*$/);
+                            if (m) {
+                                const val = parseInt(m[0].replace(/[,.]/g, ''), 10);
+                                if (!Number.isNaN(val) && val > 0) {
+                                    rcPoints = val;
+                                    break;
+                                }
+                            }
+                        }
+                        if (rcPoints > 0) break;
+                        const mAny = txt.match(/\b\d[\d,.]*\b/);
+                        if (mAny && el.id !== 'id_h') {
+                            const val = parseInt(mAny[0].replace(/[,.]/g, ''), 10);
                             if (!Number.isNaN(val) && val > 0) {
                                 rcPoints = val;
                                 break;
@@ -225,6 +237,20 @@ class BingSearcher:
             if not state["signed_in"]:
                 mode_str = "Mobile" if self.is_mobile else "Desktop"
                 log_info(f"Đang đồng bộ đăng nhập tài khoản Microsoft trên Bing Search ({mode_str})...")
+                # If Bing had a stale/mismatched account cookie (e.g., Guest/other user), clear .bing.com cookies while keeping rewards/live SSO cookies
+                if state["rc_points"] > 0 or state["user_name"]:
+                    try:
+                        cookies = await self.page.context.cookies()
+                        keep = [
+                            c for c in cookies
+                            if "bing.com" not in (c.get("domain") or "").lower()
+                            or "rewards.bing.com" in (c.get("domain") or "").lower()
+                        ]
+                        await self.page.context.clear_cookies()
+                        if keep:
+                            await self.page.context.add_cookies(keep)
+                    except Exception:
+                        pass
                 await self.safe_goto(
                     "https://www.bing.com/fd/auth/signin?action=interactive&provider=windows_live_id&return_url=https%3A%2F%2Fwww.bing.com%2F",
                     timeout=30000
@@ -269,27 +295,27 @@ class BingSearcher:
     async def get_current_points(self) -> str:
         """Attempt to extract current points counter from Bing header."""
         try:
-            # Strategy 1: Try specific points counter selectors first
+            # Strategy 1: Try specific points counter selectors first (including #id_h)
             primary_selectors = [
                 "#id_rc", "#b_id_rc", "#hb_rc", ".id_rc", "#id_rh",
                 "#flyout #id_rc", "#b_header #id_rc", "#mHamburger #id_rc",
                 "#rh_meter", "#rh_anim_container", ".b_idPartner #id_rc",
-                ".b_idPartner #hb_rc", "#flyout #hb_rc"
+                ".b_idPartner #hb_rc", "#flyout #hb_rc", "#id_h"
             ]
             for selector in primary_selectors:
                 el = await self.page.query_selector(selector)
                 if el:
                     text = (await el.text_content() or "").strip()
                     if text and any(c.isdigit() for c in text):
-                        m = re.search(r"\b\d[\d,.]*\b", text)
-                        if m:
-                            val = int(m.group(0).replace(",", "").replace(".", ""))
+                        matches = re.findall(r"\b\d[\d,.]*\b", text)
+                        for raw_num in reversed(matches):
+                            val = int(raw_num.replace(",", "").replace(".", ""))
                             if val > 0:
                                 if self.expected_points >= 500 and val < self.expected_points - 300:
                                     continue
                                 if val >= self.expected_points:
                                     self.expected_points = val
-                                return m.group(0)
+                                return raw_num
 
             # Strategy 2: Check labeled elements scoped strictly to header/flyout
             labeled_selectors = [
