@@ -377,10 +377,214 @@ def show_menu(config: BotConfig):
             log_success(f"Đã mở Bảng tổng quan tại: {dash_path}")
             Prompt.ask("\nNhấn Enter để quay lại menu...")
 
-async def run_multi_accounts(config: BotConfig, target_account: str = None):
-    """Detect all configured account sessions and run sequentially (or run specific target account)."""
-    import os
+def _reset_local_profile():
+    """Reset desktop_profile directory and session.json for isolated clean run."""
     import shutil
+    from pathlib import Path
+    profile_dir = Path(__file__).resolve().parent / "browser_data" / "desktop_profile"
+    session_file = Path(__file__).resolve().parent / "session.json"
+    if profile_dir.exists():
+        try:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+        except Exception:
+            pass
+    if session_file.exists():
+        try:
+            session_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+async def run_multi_accounts_round_robin(config: BotConfig, accounts: list):
+    """Run multiple accounts in 4 cooldown-aware rounds (~15-16m apart, 5 searches/round) to bypass 15m Cooldown."""
+    import os
+    import time
+    import random
+    import html
+    from src.reporter import AccountReporter
+    from src.telegram_bot import TelegramNotifier
+
+    log_step(f"CHẾ ĐỘ XOAY VÒNG CHỐNG COOLDOWN ({len(accounts)} TÀI KHOẢN × 4 VÒNG)")
+
+    acc_states = []
+    for idx, (label, session_b64) in enumerate(accounts, start=1):
+        idx_num = label.replace("Account ", "").strip()
+        env_label = os.environ.get(f"ACCOUNT_LABEL_{idx_num}", "").strip()
+        if env_label:
+            display_name = env_label
+        elif config.account_labels:
+            display_name = config.account_labels.get(label, label)
+        else:
+            display_name = label
+        acc_states.append({
+            "idx": idx,
+            "label": label,
+            "display_name": display_name,
+            "session_b64": session_b64,
+            "start_points": "N/A",
+            "end_points": "N/A",
+            "expected_points": 0,
+            "streak": "0",
+            "failed": False,
+            "status": "Chưa chạy",
+            "last_search_ts": 0.0,
+        })
+
+    # === ROUND 1: Daily Set / Earn / Visual Search / MSN News + 5 Desktop Searches ===
+    log_step("VÒNG 1/4: NHIỆM VỤ NGÀY + 5 LƯỢT DESKTOP SEARCH")
+    for s in acc_states:
+        log_step(f"[Vòng 1/4] Tài khoản [{s['idx']}/{len(acc_states)}]: {s['display_name']}")
+        _reset_local_profile()
+        bm = BrowserManager(config, session_b64=s["session_b64"])
+        try:
+            context_desk = await bm.get_context(is_mobile=False)
+            page_desk = await context_desk.new_page()
+            dashboard = RewardsDashboard(page_desk, context_desk, config)
+            if not await dashboard.open_dashboard():
+                log_error(f"Chưa đăng nhập tài khoản Microsoft [{s['display_name']}]!")
+                s["failed"] = True
+                s["status"] = "Lỗi đăng nhập"
+                AccountReporter.log_account_run(s["display_name"], "N/A", "N/A", streak="0", status="Lỗi đăng nhập")
+                notifier = TelegramNotifier()
+                if notifier.is_configured:
+                    notifier.send_message(f"⚠️ <b>LỖI ĐĂNG NHẬP ({html.escape(s['display_name'])}):</b>\nSession có thể đã hết hạn. Vui lòng cập nhật lại!")
+                continue
+
+            summary = await dashboard.get_account_summary()
+            s["start_points"] = summary.get("points", "N/A")
+            s["streak"] = summary.get("streak", "0")
+            s["expected_points"] = parse_pts(s["start_points"])
+            detected_email = summary.get("email", "")
+            if detected_email and (not s["display_name"] or s["display_name"].startswith("Account ")):
+                s["display_name"] = detected_email
+            log_info(f"Số điểm ban đầu ({s['display_name']}): [bold green]{s['start_points']}[/bold green] (Chuỗi: {s['streak']} ngày)")
+
+            if config.run_daily_set:
+                await dashboard.solve_daily_set()
+
+            if config.run_desktop_search and config.desktop_searches > 0:
+                searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=s["expected_points"])
+                await searcher_desk.run_searches(min(5, config.desktop_searches))
+                s["last_search_ts"] = time.monotonic()
+
+            await bm.close_context()
+
+            if config.run_msn_news or getattr(config, "run_mobile_checkin", True) or getattr(config, "run_visual_search", True):
+                context_mob = await bm.get_context(is_mobile=True)
+                page_mob = await context_mob.new_page()
+                dash_mob = RewardsDashboard(page_mob, context_mob, config, is_mobile=True)
+                if await dash_mob.open_dashboard("https://rewards.bing.com/dashboard"):
+                    if getattr(config, "run_mobile_checkin", True):
+                        await dash_mob.solve_mobile_app_checkin()
+                    if getattr(config, "run_visual_search", True):
+                        await dash_mob.solve_visual_search()
+                if await dash_mob.open_dashboard("https://rewards.bing.com/earn"):
+                    await dash_mob.handle_drawer_actions()
+                if config.run_msn_news:
+                    from src.msn_news import MSNNewsReader
+                    await MSNNewsReader(page_mob, context_mob).read_articles(count=10)
+        except Exception as e:
+            log_error(f"Lỗi Vòng 1 ({s['display_name']}): {e}")
+        finally:
+            await bm.close()
+
+        if s["idx"] < len(acc_states):
+            await asyncio.sleep(random.randint(15, 30))
+
+    # === ROUNDS 2, 3, 4: Cooldown-aware 5 searches per account ===
+    round_specs = [
+        (2, False, "VÒNG 2/4: 5 LƯỢT DESKTOP SEARCH"),
+        (3, True, "VÒNG 3/4: 5 LƯỢT MOBILE SEARCH"),
+        (4, True, "VÒNG 4/4: 5 LƯỢT MOBILE SEARCH + TỔNG KẾT"),
+    ]
+
+    for round_num, is_mob, title in round_specs:
+        active = [s for s in acc_states if not s["failed"]]
+        if not active:
+            break
+
+        log_step(title)
+        cooldown_target = random.randint(940, 1020)  # ~15m40s - 17m00s
+        for pos, s in enumerate(active):
+            if s["last_search_ts"] > 0:
+                elapsed = time.monotonic() - s["last_search_ts"]
+                wait_sec = max(0.0, cooldown_target - elapsed)
+                if wait_sec > 5:
+                    mins, secs = divmod(int(wait_sec), 60)
+                    log_info(f"⏳ Chờ hồi Cooldown cho {s['display_name']}: {mins} phút {secs} giây (trình duyệt đã đóng)...")
+                    await asyncio.sleep(wait_sec)
+
+            _reset_local_profile()
+            bm = BrowserManager(config, session_b64=s["session_b64"])
+            try:
+                run_search = (config.run_mobile_search and config.mobile_searches > 0) if is_mob else (config.run_desktop_search and config.desktop_searches > 0)
+                if run_search:
+                    ctx = await bm.get_context(is_mobile=is_mob)
+                    page = await ctx.new_page()
+                    searcher = BingSearcher(page, config, is_mobile=is_mob, expected_points=s["expected_points"])
+                    await searcher.run_searches(5)
+                    s["last_search_ts"] = time.monotonic()
+                    await bm.close_context()
+
+                if round_num == 4:
+                    ctx_final = await bm.get_context(is_mobile=False)
+                    page_final = await ctx_final.new_page()
+                    dash_final = RewardsDashboard(page_final, ctx_final, config)
+                    if await dash_final.open_dashboard("https://rewards.bing.com/earn"):
+                        await dash_final.handle_urlreward_promotions()
+                    if await dash_final.open_dashboard("https://rewards.bing.com/dashboard"):
+                        end_sum = await dash_final.get_account_summary()
+                        s["end_points"] = end_sum.get("points", "N/A")
+                        s["streak"] = end_sum.get("streak", s["streak"])
+                    if s["end_points"] == "N/A" and s["start_points"] != "N/A":
+                        s["end_points"] = s["start_points"]
+                    s["status"] = "Thành công"
+
+                    table = Table(title=f"Kết Quả Microsoft Rewards [{s['display_name']}]", style="cyan")
+                    table.add_column("Mục", style="bold white")
+                    table.add_column("Chi tiết", style="bold yellow")
+                    table.add_row("Điểm ban đầu", str(s["start_points"]))
+                    table.add_row("Điểm sau khi chạy", str(s["end_points"]))
+                    table.add_row("Chuỗi ngày (Streak)", f"🔥 {s['streak']} ngày")
+                    table.add_row("Trạng thái", "[bold green]HOÀN TẤT THÀNH CÔNG[/bold green]")
+                    console.print(table)
+
+                    AccountReporter.log_account_run(s["display_name"], s["start_points"], s["end_points"], streak=s["streak"], status="Thành công")
+                    notifier = TelegramNotifier()
+                    if notifier.is_configured:
+                        notifier.send_rewards_summary(start_pts=s["start_points"], end_pts=s["end_points"], status="Thành công", account_label=s["display_name"])
+            except Exception as e:
+                log_error(f"Lỗi Vòng {round_num} ({s['display_name']}): {e}")
+                if round_num == 4:
+                    s["status"] = "Lỗi"
+                    AccountReporter.log_account_run(s["display_name"], s["start_points"], s["end_points"], streak=s["streak"], status="Lỗi")
+            finally:
+                await bm.close()
+
+            if pos < len(active) - 1:
+                await asyncio.sleep(random.randint(10, 25))
+
+    all_results = [
+        {
+            "account": s["display_name"],
+            "start_points": str(s["start_points"]),
+            "end_points": str(s["end_points"]),
+            "gained": max(0, parse_pts(s["end_points"]) - parse_pts(s["start_points"])),
+            "streak": str(s["streak"]),
+            "status": s["status"],
+        }
+        for s in acc_states
+    ]
+    AccountReporter.generate_html_dashboard()
+    if len(all_results) > 1:
+        notifier = TelegramNotifier()
+        if notifier.is_configured:
+            notifier.send_grand_multi_account_summary(all_results)
+
+
+async def run_multi_accounts(config: BotConfig, target_account: str = None):
+    """Detect all configured account sessions and run sequentially (or round-robin when >1 account)."""
+    import os
     from pathlib import Path
     from src.reporter import AccountReporter
     from src.telegram_bot import TelegramNotifier
@@ -449,6 +653,10 @@ async def run_multi_accounts(config: BotConfig, target_account: str = None):
 
     log_info(f"Phát hiện {len(accounts)} tài khoản Microsoft được cấu hình: {[a[0] for a in accounts]}!")
 
+    if len(accounts) > 1:
+        await run_multi_accounts_round_robin(config, accounts)
+        return
+
     all_results = []
     for idx, (label, session_b64) in enumerate(accounts, start=1):
         # Resolve display name: env ACCOUNT_LABEL_{i} > config.account_labels > label
@@ -462,20 +670,7 @@ async def run_multi_accounts(config: BotConfig, target_account: str = None):
             display_name = label
         log_step(f"BẮT ĐẦU TÀI KHOẢN [{idx}/{len(accounts)}]: {display_name}")
         
-        # Reset desktop profile directory and session.json for isolated clean run
-        profile_dir = Path(__file__).resolve().parent / "browser_data" / "desktop_profile"
-        session_file = Path(__file__).resolve().parent / "session.json"
-
-        if profile_dir.exists():
-            try:
-                shutil.rmtree(profile_dir, ignore_errors=True)
-            except Exception:
-                pass
-        if session_file.exists():
-            try:
-                session_file.unlink(missing_ok=True)
-            except Exception:
-                pass
+        _reset_local_profile()
 
         # Pass session directly to run_full_bot (avoids Windows 32,767-char env var limit)
         res = None
