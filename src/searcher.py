@@ -59,6 +59,14 @@ class BingSearcher:
         except Exception:
             pass
 
+    def _is_points_mismatched(self, rc_points: int) -> bool:
+        """Check whether a Bing header points counter diverges too far from expected_points (both low and high)."""
+        if self.expected_points <= 0 or rc_points <= 0:
+            return False
+        lower_tol = min(300, max(50, self.expected_points // 2))
+        upper_tol = 450
+        return rc_points < (self.expected_points - lower_tol) or rc_points > (self.expected_points + upper_tol)
+
     async def _check_bing_auth_state(self) -> dict:
         """Inspect Bing header/flyout DOM to verify true authenticated state vs guest counter."""
         state = {"signed_in": False, "has_signin_btn": False, "user_name": "", "rc_points": 0}
@@ -189,11 +197,11 @@ class BingSearcher:
 
             if state["has_signin_btn"]:
                 state["signed_in"] = False
-            elif self.expected_points >= 500 and state["rc_points"] > 0 and state["rc_points"] < self.expected_points - 300:
+            elif self._is_points_mismatched(state["rc_points"]):
                 state["signed_in"] = False
             elif state["user_name"]:
                 state["signed_in"] = True
-            elif self.expected_points >= 100 and state["rc_points"] >= self.expected_points - 200:
+            elif self.expected_points > 0 and state["rc_points"] > 0:
                 state["signed_in"] = True
             else:
                 state["signed_in"] = False
@@ -311,7 +319,7 @@ class BingSearcher:
                         for raw_num in reversed(matches):
                             val = int(raw_num.replace(",", "").replace(".", ""))
                             if val > 0:
-                                if self.expected_points >= 500 and val < self.expected_points - 300:
+                                if self._is_points_mismatched(val):
                                     continue
                                 if val >= self.expected_points:
                                     self.expected_points = val
@@ -332,7 +340,7 @@ class BingSearcher:
                     if m:
                         val = int(m.group(1).replace(",", "").replace(".", ""))
                         if val >= 50:  # Exclude single/double digit badge counters like '14' or '22'
-                            if self.expected_points >= 500 and val < self.expected_points - 300:
+                            if self._is_points_mismatched(val):
                                 continue
                             if val >= self.expected_points:
                                 self.expected_points = val

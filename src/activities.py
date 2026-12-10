@@ -59,15 +59,73 @@ class RewardsDashboard:
         try:
             points_data = await self.page.evaluate(r"""
                 () => {
+                    const isVisible = (el) => Boolean(
+                        el && el.offsetWidth > 0 && el.offsetHeight > 0 &&
+                        window.getComputedStyle(el).display !== 'none' &&
+                        window.getComputedStyle(el).visibility !== 'hidden'
+                    );
+                    const badLine = (txt) => /today|earned|streak|bonus|goal|level|hôm nay|hom nay|cấp|cap/i.test(txt);
+                    const labels = ['available points', 'điểm khả dụng', 'diem kha dung'];
+                    const extractPureOrLabelNum = (line) => {
+                        const t = (line || '').trim();
+                        if (!t || badLine(t)) return null;
+                        const m = t.match(/\d[\d,.]*/);
+                        return m ? m[0] : null;
+                    };
+
+                    // 1. Check explicit aria-label/testid counters first
+                    const ariaCandidates = document.querySelectorAll(
+                        '[data-testid*="available-points" i], [aria-label*="Available points" i], [aria-label*="Điểm khả dụng" i]'
+                    );
+                    for (const el of ariaCandidates) {
+                        if (!isVisible(el)) continue;
+                        const textVal = (el.innerText || '').trim();
+                        if (textVal && !badLine(textVal)) {
+                            const m = textVal.match(/\d[\d,.]*/);
+                            if (m) return m[0];
+                        }
+                        const ariaVal = (el.getAttribute('aria-label') || '').trim();
+                        if (ariaVal && !/today|streak|hôm nay|hom nay/i.test(ariaVal)) {
+                            const m = ariaVal.match(/\d[\d,.]*/);
+                            if (m) return m[0];
+                        }
+                    }
+
+                    // 2. Find leaf label matching Available points / Điểm khả dụng
                     const all = Array.from(document.querySelectorAll('*'));
-                    for (let i = 0; i < all.length; i++) {
-                        const text = (all[i].innerText || all[i].textContent || '').trim();
-                        if (text === 'Available points' || text === 'Diem kha dung') {
-                            let p = all[i].parentElement;
-                            if (p) {
-                                const nums = p.innerText.match(/\d[\d,.]*/g);
-                                if (nums) return nums[0];
+                    for (const el of all) {
+                        if (!isVisible(el) || el.children.length > 0) continue;
+                        const raw = (el.innerText || el.textContent || '').trim();
+                        const norm = raw.replace(/[:\s]+$/g, '').toLowerCase();
+                        const matchedLabel = labels.find(l => norm === l || norm.startsWith(l + ':'));
+                        if (!matchedLabel) continue;
+
+                        // Inline number on same leaf element (e.g. "Available points: 16,813")
+                        const inlineAfter = raw.slice(matchedLabel.length).replace(/^[:\s]+/, '');
+                        const inlineNum = extractPureOrLabelNum(inlineAfter);
+                        if (inlineNum) return inlineNum;
+
+                        // Immediate siblings
+                        for (const sib of [el.nextElementSibling, el.previousElementSibling]) {
+                            if (!sib || !isVisible(sib)) continue;
+                            const num = extractPureOrLabelNum(sib.innerText || sib.textContent || '');
+                            if (num) return num;
+                        }
+
+                        // Parent lines adjacent to the label line
+                        let p = el.parentElement;
+                        for (let depth = 0; depth < 2 && p; depth++) {
+                            const lines = (p.innerText || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                            const idx = lines.findIndex(l => l.replace(/[:\s]+$/g, '').toLowerCase() === matchedLabel);
+                            if (idx >= 0) {
+                                for (const adj of [lines[idx + 1], lines[idx - 1]]) {
+                                    if (!adj) continue;
+                                    if (/^\d[\d,.]*$/.test(adj)) return adj;
+                                    const num = extractPureOrLabelNum(adj);
+                                    if (num) return num;
+                                }
                             }
+                            p = p.parentElement;
                         }
                     }
                     return null;
@@ -79,18 +137,23 @@ class RewardsDashboard:
             if summary["points"] == "N/A":
                 selectors = [
                     "mee-rewards-counter-animation span",
-                    ".pointsDetail",
+                    "#userPointsHeader",
                     ".pointsValue",
-                    "#userPointsHeader"
+                    ".pointsDetail",
                 ]
                 for sel in selectors:
-                    el = await self.page.query_selector(sel)
-                    if el:
+                    els = await self.page.query_selector_all(sel)
+                    for el in els:
                         text = (await el.text_content() or "").strip()
-                        m = re.search(r"[\d,.]+", text)
-                        if m and not any(w in text.lower() for w in ["earn", "how", "streak"]):
+                        parent_txt = await el.evaluate("el => (el.parentElement && el.parentElement.innerText) || ''")
+                        if any(w in (text + " " + parent_txt).lower() for w in ["earn", "how", "streak", "today", "bonus", "goal", "hôm nay"]):
+                            continue
+                        m = re.search(r"\d[\d,.]*", text)
+                        if m:
                             summary["points"] = m.group(0)
                             break
+                    if summary["points"] != "N/A":
+                        break
 
             streak_data = await self.page.evaluate(r"""
                 () => {

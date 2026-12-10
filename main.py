@@ -186,10 +186,12 @@ async def run_full_bot(config: BotConfig, account_label: str = "", session_b64: 
         if config.run_daily_set:
             await dashboard.solve_daily_set()
 
+        desk_expected = parse_pts(start_points)
         # 2. Desktop Search
         if config.run_desktop_search and config.desktop_searches > 0:
-            searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=parse_pts(start_points))
+            searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=desk_expected)
             await searcher_desk.run_searches(config.desktop_searches)
+            desk_expected = max(desk_expected, searcher_desk.expected_points)
 
         await bm.close_context()
 
@@ -222,7 +224,7 @@ async def run_full_bot(config: BotConfig, account_label: str = "", session_b64: 
             if config.run_mobile_search and config.mobile_searches > 0:
                 log_info("Nghỉ giãn cách 60s trước Mobile Search để tránh Cooldown tìm kiếm của Microsoft...")
                 await asyncio.sleep(60)
-                searcher_mob = BingSearcher(page_mob, config, is_mobile=True, expected_points=parse_pts(start_points))
+                searcher_mob = BingSearcher(page_mob, config, is_mobile=True, expected_points=desk_expected)
                 await searcher_mob.run_searches(config.mobile_searches)
 
             await bm.close_context()
@@ -523,6 +525,7 @@ async def run_multi_accounts_round_robin(config: BotConfig, accounts: list):
                     page = await ctx.new_page()
                     searcher = BingSearcher(page, config, is_mobile=is_mob, expected_points=s["expected_points"])
                     await searcher.run_searches(5)
+                    s["expected_points"] = max(s["expected_points"], searcher.expected_points)
                     s["last_search_ts"] = time.monotonic()
                     await bm.close_context()
 
