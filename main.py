@@ -182,16 +182,20 @@ async def run_full_bot(config: BotConfig, account_label: str = "", session_b64: 
             account_label = detected_email
         log_info(f"Số điểm ban đầu: [bold green]{start_points}[/bold green] (Chuỗi: {streak} ngày)")
 
-        # 1. Daily Set & Activities
+        desk_expected = parse_pts(start_points)
         if config.run_daily_set:
             await dashboard.solve_daily_set()
+            if await dashboard.open_dashboard("https://rewards.bing.com/dashboard"):
+                post_daily = await dashboard.get_account_summary()
+                desk_expected = max(desk_expected, parse_pts(post_daily.get("points", "N/A")))
 
-        desk_expected = parse_pts(start_points)
+        ran_desktop_search = False
         # 2. Desktop Search
         if config.run_desktop_search and config.desktop_searches > 0:
-            searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=desk_expected)
+            searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=desk_expected, force_sso=True)
             await searcher_desk.run_searches(config.desktop_searches)
             desk_expected = max(desk_expected, searcher_desk.expected_points)
+            ran_desktop_search = True
 
         await bm.close_context()
 
@@ -204,7 +208,10 @@ async def run_full_bot(config: BotConfig, account_label: str = "", session_b64: 
             dash_mob = RewardsDashboard(page_mob, context_mob, config, is_mobile=True)
 
             # 1. Mobile Dashboard Check-in & Visual Search
+            mob_expected = desk_expected
             if await dash_mob.open_dashboard("https://rewards.bing.com/dashboard"):
+                mob_sum = await dash_mob.get_account_summary()
+                mob_expected = max(mob_expected, parse_pts(mob_sum.get("points", "N/A")))
                 if getattr(config, "run_mobile_checkin", True):
                     await dash_mob.solve_mobile_app_checkin()
                 if getattr(config, "run_visual_search", True):
@@ -224,7 +231,7 @@ async def run_full_bot(config: BotConfig, account_label: str = "", session_b64: 
             if config.run_mobile_search and config.mobile_searches > 0:
                 log_info("Nghỉ giãn cách 60s trước Mobile Search để tránh Cooldown tìm kiếm của Microsoft...")
                 await asyncio.sleep(60)
-                searcher_mob = BingSearcher(page_mob, config, is_mobile=True, expected_points=desk_expected)
+                searcher_mob = BingSearcher(page_mob, config, is_mobile=True, expected_points=mob_expected, force_sso=not ran_desktop_search)
                 await searcher_mob.run_searches(config.mobile_searches)
 
             await bm.close_context()
@@ -463,10 +470,14 @@ async def run_multi_accounts_round_robin(config: BotConfig, accounts: list):
 
             if config.run_daily_set:
                 await dashboard.solve_daily_set()
+                if await dashboard.open_dashboard("https://rewards.bing.com/dashboard"):
+                    post_daily = await dashboard.get_account_summary()
+                    s["expected_points"] = max(s["expected_points"], parse_pts(post_daily.get("points", "N/A")))
 
             if config.run_desktop_search and config.desktop_searches > 0:
-                searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=s["expected_points"])
+                searcher_desk = BingSearcher(page_desk, config, is_mobile=False, expected_points=s["expected_points"], force_sso=True)
                 await searcher_desk.run_searches(min(5, config.desktop_searches))
+                s["expected_points"] = max(s["expected_points"], searcher_desk.expected_points)
                 s["last_search_ts"] = time.monotonic()
 
             await bm.close_context()
@@ -523,7 +534,7 @@ async def run_multi_accounts_round_robin(config: BotConfig, accounts: list):
                 if run_search:
                     ctx = await bm.get_context(is_mobile=is_mob)
                     page = await ctx.new_page()
-                    searcher = BingSearcher(page, config, is_mobile=is_mob, expected_points=s["expected_points"])
+                    searcher = BingSearcher(page, config, is_mobile=is_mob, expected_points=s["expected_points"], force_sso=True)
                     await searcher.run_searches(5)
                     s["expected_points"] = max(s["expected_points"], searcher.expected_points)
                     s["last_search_ts"] = time.monotonic()

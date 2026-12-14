@@ -11,11 +11,12 @@ from rich.progress import Progress, BarColumn, TextColumn, TimeRemainingColumn
 class BingSearcher:
     """Performs natural searches on Bing to accumulate points with anti-detection and cooldown handling."""
 
-    def __init__(self, page: Page, config: BotConfig, is_mobile: bool = False, expected_points: int = 0):
+    def __init__(self, page: Page, config: BotConfig, is_mobile: bool = False, expected_points: int = 0, force_sso: bool = False):
         self.page = page
         self.config = config
         self.is_mobile = is_mobile
         self.expected_points = max(0, int(expected_points or 0))
+        self.force_sso = force_sso
 
     async def safe_goto(self, url: str, timeout: int = 30000, retries: int = 2) -> bool:
         """Safely navigate to URL with retry against net::ERR_ABORTED and timeouts."""
@@ -64,8 +65,23 @@ class BingSearcher:
         if self.expected_points <= 0 or rc_points <= 0:
             return False
         lower_tol = min(300, max(50, self.expected_points // 2))
-        upper_tol = 450
+        upper_tol = 150
         return rc_points < (self.expected_points - lower_tol) or rc_points > (self.expected_points + upper_tol)
+
+    async def _clear_bing_search_cookies(self):
+        """Clear .bing.com cookies while preserving rewards.bing.com and Microsoft SSO cookies."""
+        try:
+            cookies = await self.page.context.cookies()
+            keep = [
+                c for c in cookies
+                if "bing.com" not in (c.get("domain") or "").lower()
+                or "rewards.bing.com" in (c.get("domain") or "").lower()
+            ]
+            await self.page.context.clear_cookies()
+            if keep:
+                await self.page.context.add_cookies(keep)
+        except Exception:
+            pass
 
     async def _check_bing_auth_state(self) -> dict:
         """Inspect Bing header/flyout DOM to verify true authenticated state vs guest counter."""
@@ -234,31 +250,23 @@ class BingSearcher:
                 await asyncio.sleep(2.0)
                 break
 
-    async def ensure_bing_login(self):
-        """Ensure session is signed in on Bing Search."""
+    async def ensure_bing_login(self, force_sso: bool = None):
+        """Ensure session is signed in on Bing Search, optionally clearing stale .bing.com cookies first."""
+        should_force = self.force_sso if force_sso is None else force_sso
         try:
-            await self.safe_goto("https://www.bing.com/", timeout=30000)
-            await asyncio.sleep(2)
-            await self.dismiss_popups()
+            state = {"signed_in": False, "has_signin_btn": False, "user_name": "", "rc_points": 0}
+            if not should_force:
+                await self.safe_goto("https://www.bing.com/", timeout=30000)
+                await asyncio.sleep(2)
+                await self.dismiss_popups()
+                state = await self._check_bing_auth_state()
 
-            state = await self._check_bing_auth_state()
-            if not state["signed_in"]:
+            if should_force or not state["signed_in"]:
                 mode_str = "Mobile" if self.is_mobile else "Desktop"
                 log_info(f"Đang đồng bộ đăng nhập tài khoản Microsoft trên Bing Search ({mode_str})...")
-                # If Bing had a stale/mismatched account cookie (e.g., Guest/other user), clear .bing.com cookies while keeping rewards/live SSO cookies
-                if state["rc_points"] > 0 or state["user_name"]:
-                    try:
-                        cookies = await self.page.context.cookies()
-                        keep = [
-                            c for c in cookies
-                            if "bing.com" not in (c.get("domain") or "").lower()
-                            or "rewards.bing.com" in (c.get("domain") or "").lower()
-                        ]
-                        await self.page.context.clear_cookies()
-                        if keep:
-                            await self.page.context.add_cookies(keep)
-                    except Exception:
-                        pass
+                # Clear stale/mismatched .bing.com cookies while keeping rewards/live SSO cookies
+                if should_force or state["rc_points"] > 0 or state["user_name"]:
+                    await self._clear_bing_search_cookies()
                 await self.safe_goto(
                     "https://www.bing.com/fd/auth/signin?action=interactive&provider=windows_live_id&return_url=https%3A%2F%2Fwww.bing.com%2F",
                     timeout=30000
@@ -266,6 +274,11 @@ class BingSearcher:
                 await self._wait_for_bing_oauth()
                 await self.dismiss_popups()
                 state = await self._check_bing_auth_state()
+
+                # After a fresh SSO handshake, accept upward jumps (e.g., 1,000-pt bonus claimed prior to search)
+                if not state["signed_in"] and not state["has_signin_btn"] and state["rc_points"] > self.expected_points:
+                    self.expected_points = state["rc_points"]
+                    state = await self._check_bing_auth_state()
 
                 if not state["signed_in"]:
                     try:
@@ -313,7 +326,7 @@ class BingSearcher:
             for selector in primary_selectors:
                 el = await self.page.query_selector(selector)
                 if el:
-                    text = (await el.text_content() or "").strip()
+                    text = ((await el.inner_text()) or (await el.text_content()) or "").strip()
                     if text and any(c.isdigit() for c in text):
                         matches = re.findall(r"\b\d[\d,.]*\b", text)
                         for raw_num in reversed(matches):
