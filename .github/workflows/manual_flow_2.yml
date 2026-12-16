@@ -1,18 +1,15 @@
-name: Manual Flow 2 (Accounts 4,5,6)
+name: Manual Flow 2 (Account 4)
 
 on:
   workflow_dispatch:
     inputs:
       target_account:
-        description: '🎯 Chọn tài khoản muốn chạy (hoặc All để chạy tất cả)'
+        description: '🎯 Chọn tài khoản muốn chạy'
         required: true
-        default: 'All'
+        default: 'Account 4'
         type: choice
         options:
-          - 'All'
           - 'Account 4'
-          - 'Account 5'
-          - 'Account 6'
 
 jobs:
   manual-flow-2:
@@ -37,24 +34,13 @@ jobs:
         run: |
           python -m playwright install chromium --with-deps
 
-      - name: Run Flow 2 (Account 4, 5, 6)
+      - name: Run Flow 2 (Account 4)
         env:
           TZ: 'Asia/Ho_Chi_Minh'
-          MICROSOFT_SESSION: ${{ secrets.MICROSOFT_SESSION }}
-          MICROSOFT_SESSION_1: ${{ secrets.MICROSOFT_SESSION_1 }}
-          MICROSOFT_SESSION_2: ${{ secrets.MICROSOFT_SESSION_2 }}
-          MICROSOFT_SESSION_3: ${{ secrets.MICROSOFT_SESSION_3 }}
           MICROSOFT_SESSION_4: ${{ secrets.MICROSOFT_SESSION_4 }}
-          MICROSOFT_SESSION_5: ${{ secrets.MICROSOFT_SESSION_5 }}
-          MICROSOFT_SESSION_6: ${{ secrets.MICROSOFT_SESSION_6 }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          ACCOUNT_LABEL_1: ${{ secrets.ACCOUNT_LABEL_1 }}
-          ACCOUNT_LABEL_2: ${{ secrets.ACCOUNT_LABEL_2 }}
-          ACCOUNT_LABEL_3: ${{ secrets.ACCOUNT_LABEL_3 }}
           ACCOUNT_LABEL_4: ${{ secrets.ACCOUNT_LABEL_4 }}
-          ACCOUNT_LABEL_5: ${{ secrets.ACCOUNT_LABEL_5 }}
-          ACCOUNT_LABEL_6: ${{ secrets.ACCOUNT_LABEL_6 }}
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
@@ -69,18 +55,9 @@ jobs:
             }
           }
 
-          TARGET="${{ github.event.inputs.target_account || 'All' }}"
-          if [ "$TARGET" = "All" ]; then
-            python main.py --all --headless --account "Account 4"
-            sync_dashboard || true
-            python main.py --all --headless --account "Account 5"
-            sync_dashboard || true
-            python main.py --all --headless --account "Account 6"
-            sync_dashboard || true
-          else
-            python main.py --all --headless --account "$TARGET"
-            sync_dashboard || true
-          fi
+          TARGET="${{ github.event.inputs.target_account || 'Account 4' }}"
+          python main.py --all --headless --account "$TARGET"
+          sync_dashboard || true
 
       - name: Commit and Push Dashboard History
         if: always()

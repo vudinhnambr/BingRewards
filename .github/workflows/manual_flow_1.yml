@@ -41,16 +41,10 @@ jobs:
           MICROSOFT_SESSION: ${{ secrets.MICROSOFT_SESSION }}
           MICROSOFT_SESSION_1: ${{ secrets.MICROSOFT_SESSION_1 }}
           MICROSOFT_SESSION_2: ${{ secrets.MICROSOFT_SESSION_2 }}
-          MICROSOFT_SESSION_4: ${{ secrets.MICROSOFT_SESSION_4 }}
-          MICROSOFT_SESSION_5: ${{ secrets.MICROSOFT_SESSION_5 }}
-          MICROSOFT_SESSION_6: ${{ secrets.MICROSOFT_SESSION_6 }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ACCOUNT_LABEL_1: ${{ secrets.ACCOUNT_LABEL_1 }}
           ACCOUNT_LABEL_2: ${{ secrets.ACCOUNT_LABEL_2 }}
-          ACCOUNT_LABEL_4: ${{ secrets.ACCOUNT_LABEL_4 }}
-          ACCOUNT_LABEL_5: ${{ secrets.ACCOUNT_LABEL_5 }}
-          ACCOUNT_LABEL_6: ${{ secrets.ACCOUNT_LABEL_6 }}
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
