@@ -1,15 +1,5 @@
 [
   {
-    "account": "vudinhnambrvt@gmail.com",
-    "start_points": "12,036",
-    "end_points": "12,246",
-    "gained": 210,
-    "streak": "0",
-    "status": "Thành công",
-    "timestamp": "09/10/2026 21:08:18",
-    "date": "09/10/2026"
-  },
-  {
     "account": "vudinhnambr2@gmail.com",
     "start_points": "5,900",
     "end_points": "6,025",
@@ -1998,5 +1988,15 @@
     "status": "Thành công",
     "timestamp": "15/12/2026 21:17:02",
     "date": "15/12/2026"
+  },
+  {
+    "account": "vdnam@csbrg.com",
+    "start_points": "1,463",
+    "end_points": "1,712",
+    "gained": 249,
+    "streak": "0",
+    "status": "Thành công",
+    "timestamp": "16/12/2026 09:45:53",
+    "date": "16/12/2026"
   }
 ]
