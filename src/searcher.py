@@ -392,6 +392,14 @@ class BingSearcher:
         mode_str = "Mobile" if self.is_mobile else "Desktop"
         log_info(f"Bắt đầu chuỗi tìm kiếm {mode_str} ({target_count} lượt)...")
 
+        # Close leftover extra tabs from Daily Set/activities to free RAM/CPU on CI runners
+        try:
+            for extra_page in list(self.page.context.pages):
+                if extra_page != self.page and not extra_page.is_closed():
+                    await extra_page.close()
+        except Exception:
+            pass
+
         # 1. Ensure user is logged in to Bing
         await self.ensure_bing_login()
         await asyncio.sleep(1.5)

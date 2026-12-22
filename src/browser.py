@@ -85,13 +85,21 @@ class BrowserManager:
             "--disable-infobars",
             "--disable-features=msEdgeAutoSignIn,msForceBrowserSignIn,SingleSignOnPool",
             "--no-first-run",
-            "--start-maximized" if not is_mobile else "",
         ]
-        args = [a for a in args if a]
         if not is_mobile and not headless:
             args.append("--start-maximized")
         if headless:
-            args.extend(["--headless=new", "--disable-gpu"])
+            args.extend([
+                "--headless=new",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--disable-software-rasterizer",
+                "--disable-extensions",
+                "--mute-audio",
+                "--disable-background-networking",
+                "--disable-renderer-backgrounding",
+                "--disable-background-timer-throttling",
+            ])
 
         try:
             self.context = await self.playwright.chromium.launch_persistent_context(

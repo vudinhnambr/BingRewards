@@ -32,6 +32,19 @@ jobs:
   rewards:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    env:
+      TZ: 'Asia/Ho_Chi_Minh'
+      MICROSOFT_SESSION: ${{ secrets.MICROSOFT_SESSION }}
+      MICROSOFT_SESSION_1: ${{ secrets.MICROSOFT_SESSION_1 }}
+      MICROSOFT_SESSION_2: ${{ secrets.MICROSOFT_SESSION_2 }}
+      MICROSOFT_SESSION_3: ${{ secrets.MICROSOFT_SESSION_3 }}
+      MICROSOFT_SESSION_4: ${{ secrets.MICROSOFT_SESSION_4 }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ACCOUNT_LABEL_1: ${{ secrets.ACCOUNT_LABEL_1 }}
+      ACCOUNT_LABEL_2: ${{ secrets.ACCOUNT_LABEL_2 }}
+      ACCOUNT_LABEL_3: ${{ secrets.ACCOUNT_LABEL_3 }}
+      ACCOUNT_LABEL_4: ${{ secrets.ACCOUNT_LABEL_4 }}
 
     steps:
       - name: Checkout Code
@@ -52,69 +65,88 @@ jobs:
         run: |
           python -m playwright install chromium --with-deps
 
-      - name: Run Rewards Bot
-        env:
-          TZ: 'Asia/Ho_Chi_Minh'
-          MICROSOFT_SESSION: ${{ secrets.MICROSOFT_SESSION }}
-          MICROSOFT_SESSION_1: ${{ secrets.MICROSOFT_SESSION_1 }}
-          MICROSOFT_SESSION_2: ${{ secrets.MICROSOFT_SESSION_2 }}
-          MICROSOFT_SESSION_3: ${{ secrets.MICROSOFT_SESSION_3 }}
-          MICROSOFT_SESSION_4: ${{ secrets.MICROSOFT_SESSION_4 }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          ACCOUNT_LABEL_1: ${{ secrets.ACCOUNT_LABEL_1 }}
-          ACCOUNT_LABEL_2: ${{ secrets.ACCOUNT_LABEL_2 }}
-          ACCOUNT_LABEL_3: ${{ secrets.ACCOUNT_LABEL_3 }}
-          ACCOUNT_LABEL_4: ${{ secrets.ACCOUNT_LABEL_4 }}
+      - name: Anti-bot Start Delay
+        if: github.event.inputs.target_account != 'Account 4' && github.event.inputs.skip_random_delay != 'true'
         run: |
+          START_DELAY=$(shuf -i 120-1200 -n 1)
+          echo "[ANTI-BOT] Doi ngau nhien ${START_DELAY} giay (~$((START_DELAY / 60)) phut $((START_DELAY % 60)) giay) truoc khi mo trinh duyet de tranh gio co dinh..."
+          sleep "$START_DELAY"
+
+      - name: Run Account 1
+        if: ${{ !github.event.inputs.target_account || github.event.inputs.target_account == 'All' || github.event.inputs.target_account == 'Account 1' }}
+        continue-on-error: true
+        timeout-minutes: 90
+        run: |
+          python main.py --all --headless --account "Account 1"
+          pkill -9 -f "[c]hrome|[c]hromium" 2>/dev/null || true
+
+      - name: Sync Dashboard After Account 1
+        if: always() && (!github.event.inputs.target_account || github.event.inputs.target_account == 'All' || github.event.inputs.target_account == 'Account 1')
+        continue-on-error: true
+        run: |
+          pkill -9 -f "[c]hrome|[c]hromium" 2>/dev/null || true
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          sync_dashboard() {
-            python -c "from src.reporter import AccountReporter; AccountReporter.generate_html_dashboard()"
-            git add data/accounts_history.json dashboard.html index.html
-            git diff --quiet && git diff --staged --quiet || {
-              git commit -m "chore(stats): auto sync rewards dashboard [skip ci]"
-              for i in {1..5}; do
-                git pull --rebase -X ours origin main && git push origin main && break || sleep 5
-              done
-            }
+          python -c "from src.reporter import AccountReporter; AccountReporter.generate_html_dashboard()"
+          git add data/accounts_history.json dashboard.html index.html
+          git diff --quiet && git diff --staged --quiet || {
+            git commit -m "chore(stats): auto sync rewards dashboard [skip ci]"
+            for i in {1..5}; do
+              git pull --rebase -X ours origin main && git push origin main && break || sleep 5
+            done
           }
 
-          TARGET="${{ github.event.inputs.target_account || 'All' }}"
-          SKIP_DELAY="${{ github.event.inputs.skip_random_delay || 'false' }}"
-
-          if [ "$TARGET" != "Account 4" ] && [ "$SKIP_DELAY" != "true" ]; then
-            START_DELAY=$(shuf -i 120-1200 -n 1)
-            echo "[ANTI-BOT] Doi ngau nhien ${START_DELAY} giay (~$((START_DELAY / 60)) phut $((START_DELAY % 60)) giay) truoc khi mo trinh duyet de tranh gio co dinh..."
-            sleep "$START_DELAY"
-          fi
-
-          if [ "$TARGET" = "All" ]; then
-            python main.py --all --headless --account "Account 1"
-            sync_dashboard || true
+      - name: Run Account 2
+        if: ${{ !cancelled() && (!github.event.inputs.target_account || github.event.inputs.target_account == 'All' || github.event.inputs.target_account == 'Account 2') }}
+        continue-on-error: true
+        timeout-minutes: 90
+        run: |
+          if [ "${{ github.event.inputs.target_account || 'All' }}" = "All" ]; then
             BETWEEN_DELAY=$(shuf -i 120-240 -n 1)
             echo "[ANTI-BOT] Nghi ${BETWEEN_DELAY} giay (~$((BETWEEN_DELAY / 60)) phut $((BETWEEN_DELAY % 60)) giay) truoc khi chuyen sang Account 2 tren cung IP..."
             sleep "$BETWEEN_DELAY"
-            python main.py --all --headless --account "Account 2"
-            sync_dashboard || true
+          fi
+          python main.py --all --headless --account "Account 2"
+          pkill -9 -f "[c]hrome|[c]hromium" 2>/dev/null || true
+
+      - name: Sync Dashboard After Account 2
+        if: always() && (!github.event.inputs.target_account || github.event.inputs.target_account == 'All' || github.event.inputs.target_account == 'Account 2')
+        continue-on-error: true
+        run: |
+          pkill -9 -f "[c]hrome|[c]hromium" 2>/dev/null || true
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          python -c "from src.reporter import AccountReporter; AccountReporter.generate_html_dashboard()"
+          git add data/accounts_history.json dashboard.html index.html
+          git diff --quiet && git diff --staged --quiet || {
+            git commit -m "chore(stats): auto sync rewards dashboard [skip ci]"
+            for i in {1..5}; do
+              git pull --rebase -X ours origin main && git push origin main && break || sleep 5
+            done
+          }
+
+      - name: Run Account 3
+        if: ${{ !cancelled() && (!github.event.inputs.target_account || github.event.inputs.target_account == 'All' || github.event.inputs.target_account == 'Account 3') }}
+        continue-on-error: true
+        timeout-minutes: 90
+        run: |
+          if [ "${{ github.event.inputs.target_account || 'All' }}" = "All" ]; then
             BETWEEN_DELAY=$(shuf -i 120-240 -n 1)
             echo "[ANTI-BOT] Nghi ${BETWEEN_DELAY} giay (~$((BETWEEN_DELAY / 60)) phut $((BETWEEN_DELAY % 60)) giay) truoc khi chuyen sang Account 3 tren cung IP..."
             sleep "$BETWEEN_DELAY"
-            python main.py --all --headless --account "Account 3"
-            sync_dashboard || true
-            # Tạm dừng Account 4 (vudinhnambr2) trong thời gian chờ đổi điểm Roblox
-            # python main.py --all --headless --account "Account 4"
-            # sync_dashboard || true
-          elif [ "$TARGET" = "Account 4" ]; then
-            echo "[INFO] Tai khoan Account 4 (vudinhnambr2) dang tam dung de doi diem Roblox!"
-          else
-            python main.py --all --headless --account "$TARGET"
-            sync_dashboard || true
           fi
+          python main.py --all --headless --account "Account 3"
+          pkill -9 -f "[c]hrome|[c]hromium" 2>/dev/null || true
+
+      - name: Account 4 Paused Notice
+        if: github.event.inputs.target_account == 'Account 4'
+        run: |
+          echo "[INFO] Tai khoan Account 4 (vudinhnambr2) dang tam dung de doi diem Roblox!"
 
       - name: Sync Dashboard & Push
         if: always()
         run: |
+          pkill -9 -f "[c]hrome|[c]hromium" 2>/dev/null || true
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           python -c "from src.reporter import AccountReporter; AccountReporter.generate_html_dashboard()"
